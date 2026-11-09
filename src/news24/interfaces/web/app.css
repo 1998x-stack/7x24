@@ -1,6 +1,6 @@
 :root{
-  --ink:#1b2a38;--muted:#687b89;--subtle:#8996a3;--bg:#f3f6f8;--white:#fff;
-  --line:#dce5e9;--blue:#206ba6;--pale:#e9f4fb;--green:#247954;--yellow:#a36a26;
+  --ink:#1b2a38;--muted:#526775;--subtle:#586d7c;--bg:#f3f6f8;--white:#fff;
+  --line:#dce5e9;--blue:#206ba6;--pale:#e9f4fb;--green:#247954;--yellow:#8b591e;
   --red:#b04747;--shadow:0 12px 32px rgba(25,48,66,.05);
   font-family:Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
 }
@@ -10,6 +10,7 @@ button{cursor:pointer;border-radius:8px;border:1px solid var(--line);background:
 button:hover{background:var(--pale);border-color:#b0d2e9}
 button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #8ebde9;outline-offset:2px}
 input,textarea,select{border:1px solid var(--line);border-radius:8px;background:var(--white);padding:10px;color:var(--ink)}
+input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 textarea{min-height:75px;width:100%;resize:vertical}
 a{color:var(--blue);word-break:break-word}
 .shell{display:grid;grid-template-columns:212px minmax(0,1fr);min-height:100vh}
@@ -27,7 +28,7 @@ p{margin:5px 0;color:var(--muted)}.auth{display:grid;gap:4px;max-width:310px;wid
 #main{padding:28px 40px;flex:1;max-width:1450px;width:100%;margin:0 auto}
 .notice{padding:14px 40px;background:#fff0e8;color:#874b30;border-bottom:1px solid #f0d2bc}
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:20px}
-.panel{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:22px;box-shadow:var(--shadow);margin-bottom:18px;min-width:0}
+.panel{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:22px;box-shadow:var(--shadow);margin-bottom:18px;min-width:0;overflow-wrap:anywhere}
 .kpi strong{font-size:28px;display:block;margin-top:9px;font-weight:700}.kpi small{font-size:11px;color:var(--muted)}
 .toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin-bottom:18px}.toolbar input{min-width:220px;flex:1}
 .primary{background:#236da3;border-color:#236da3;color:white}.primary:hover{background:#155a8c;color:#fff}

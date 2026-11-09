@@ -86,3 +86,22 @@ def test_cli_invalid_limit_returns_parser_error() -> None:
     with pytest.raises(SystemExit) as exc:
         main(["inspect", "fake.jsonl", "--limit", "0"])
     assert exc.value.code == 2
+
+
+def test_headline_is_derived_from_bracketed_flash_text() -> None:
+    """Sina 7x24 omits `title`; the 【headline】 marker is the only headline."""
+    from news24.infrastructure.sina.parser import derive_title, parse_feed
+
+    payload = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    items = payload["result"]["data"]["feed"]["list"]
+    items[0].pop("title")
+    items[0]["rich_text"] = "<p>【股指期货午盘收盘】中证1000指数期货连续跌1.83%。</p>"
+    items[1].pop("title", None)
+    items[1]["rich_text"] = "<p>汉莎航空预计今年飞机交付量将略有下降。</p>"
+    parsed = parse_feed(payload, datetime(2026, 3, 3, tzinfo=UTC))
+    assert parsed[0].title == "股指期货午盘收盘"
+    assert parsed[0].content_text == "【股指期货午盘收盘】中证1000指数期货连续跌1.83%。"
+    # Plain sentences have no headline: never invent one.
+    assert parsed[1].title is None
+    assert derive_title("  源标题  ", "【忽略】x") == "源标题"
+    assert derive_title(None, "【" + "长" * 80 + "】") is None

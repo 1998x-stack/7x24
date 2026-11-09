@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import sqlite3
@@ -18,11 +17,17 @@ import httpx
 from news24 import __version__
 from news24.application.evaluation.quality import evaluate_evidence, readiness
 from news24.application.ingestion.service import run_ingestion
-from news24.application.intelligence.service import analysis_history, event_candidates, evidence_for
+from news24.application.intelligence.service import (
+    analysis_history,
+    analysis_job_key,
+    event_candidates,
+    evidence_for,
+)
 from news24.application.jobs.scheduler import ScheduleStore
 from news24.application.jobs.worker import JobWorker
 from news24.application.observability.health import probe_sina, runtime_health
 from news24.application.reporting.service import generate_daily_report, get_report
+from news24.domain.analysis import AnalysisSpec
 from news24.domain.errors import News24Error
 from news24.domain.news import NewsArticle
 from news24.infrastructure.sina.async_client import SinaFeedClient
@@ -30,6 +35,7 @@ from news24.infrastructure.sina.client import fetch_latest
 from news24.infrastructure.sina.parser import parse_feed, parse_payload
 from news24.infrastructure.sqlite.database import SQLiteNewsStore
 from news24.infrastructure.sqlite.job_store import JobStore
+from news24.infrastructure.sqlite.maintenance import prune_storage
 from news24.interfaces.web.server import serve_from_env
 
 
@@ -150,6 +156,13 @@ def _database(args: argparse.Namespace) -> int:
             _print({"ok": True, "items": store.revisions(args.uid)})
         elif args.db_action == "recover":
             _print({"ok": True, "recovered": store.recover_interrupted()})
+        elif args.db_action == "prune":
+            _print({"ok": True, **prune_storage(
+                store,
+                snapshot_days=args.snapshots_days,
+                run_days=args.runs_days,
+                vacuum=args.vacuum,
+            )})
     return 0
 
 
@@ -228,7 +241,12 @@ def _jobs(args: argparse.Namespace) -> int:
             schedules = ScheduleStore(jobs)
             schedules.install_interval(
                 "sina-all", "collect",
-                {"category": "all", "max_pages": args.max_pages},
+                {
+                    "category": "all",
+                    "max_pages": args.max_pages,
+                    "snapshot_days": args.snapshots_days,
+                    "run_days": args.runs_days,
+                },
                 seconds=args.collect_every, now=now,
             )
             schedules.install_interval(
@@ -283,12 +301,15 @@ def _intelligence(args: argparse.Namespace) -> int:
             ).fetchone()
             if version is None:
                 raise ValueError(f"unknown article: {args.uid}")
-            payload = {"uid": args.uid, "provider": "openai", "model": args.model}
-            digest = hashlib.sha256(
-                (args.uid + "|" + str(version["revision_hash"]) + "|"
-                 + args.model).encode("utf-8")
-            ).hexdigest()
-            key = "analyze:" + digest
+            payload = {
+                "uid": args.uid,
+                "provider": args.provider,
+                "model": args.model,
+            }
+            # The key mirrors the analysis identity (prompt, schema, transport),
+            # so a prompt upgrade is not silently deduplicated by a terminal job.
+            spec = AnalysisSpec(provider=args.provider, model=args.model)
+            key = analysis_job_key(args.uid, str(version["revision_hash"]), spec)
             inserted = JobStore(store).enqueue(
                 key, "analyze", payload, now=datetime.now(UTC)
             )
@@ -352,7 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
     default_db = str(Path(os.getenv("NEWS24_DATA_DIR", "./data")) / "news24.sqlite3")
     db = subparsers.add_parser("db", help="SQLite schema and inspection")
     actions = db.add_subparsers(dest="db_action", required=True)
-    for action in ("migrate", "stats", "recent", "search", "revisions", "recover"):
+    for action in ("migrate", "stats", "recent", "search", "revisions", "recover", "prune"):
         command = actions.add_parser(action)
         command.add_argument("--db", default=default_db)
         if action in ("recent", "search"):
@@ -361,6 +382,10 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("query")
         if action == "revisions":
             command.add_argument("uid")
+        if action == "prune":
+            command.add_argument("--snapshots-days", type=int, default=7)
+            command.add_argument("--runs-days", type=int, default=30)
+            command.add_argument("--vacuum", action="store_true")
         command.set_defaults(func=_database)
 
     for action in ("ingest", "backfill"):
@@ -368,7 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--source", choices=["sina"], default="sina")
         command.add_argument("--category", default="all")
         command.add_argument("--db", default=default_db)
-        command.add_argument("--max-pages", type=int, default=10)
+        command.add_argument("--max-pages", type=int, default=18)
         command.add_argument("--page-size", type=int, default=50)
         command.add_argument("--delay", type=float, default=0.5)
         if action == "backfill":
@@ -403,8 +428,10 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--collect-every", type=int, default=300)
             command.add_argument("--probe-every", type=int, default=21600)
             command.add_argument("--report-at", default="08:00")
+            command.add_argument("--snapshots-days", type=int, default=7)
+            command.add_argument("--runs-days", type=int, default=30)
             command.add_argument("--timezone", default="Asia/Shanghai")
-            command.add_argument("--max-pages", type=int, default=10)
+            command.add_argument("--max-pages", type=int, default=18)
         if action == "enqueue":
             command.add_argument("--key", required=True)
             command.add_argument(
@@ -432,6 +459,9 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--uid", required=True)
         if action == "enqueue":
             command.add_argument("--model", required=True)
+            command.add_argument(
+                "--provider", default="openai", choices=["openai", "openai-chat"]
+            )
         if action == "evidence":
             command.add_argument("--key", required=True)
         if action == "events":

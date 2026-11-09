@@ -14,6 +14,21 @@ from news24.domain.news import NewsArticle
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _JSONP = re.compile(r"^[A-Za-z_$][\w.$]*\s*\((.*)\)\s*;?\s*$", re.DOTALL)
+_HEADLINE = re.compile(r"^【([^【】]{1,60})】")
+
+
+def derive_title(raw_title: object, content_text: str) -> str | None:
+    """Prefer the feed title; otherwise derive the leading 【headline】 marker.
+
+    Sina's 7x24 flash feed publishes no `title` field at all: the headline is the
+    leading 【...】 marker of `rich_text`. Derivation is deliberately read-only -
+    `content_raw` and `content_text` stay byte-identical, so the headline remains
+    auditable against source text and is never invented for plain sentences.
+    """
+    if isinstance(raw_title, str) and raw_title.strip():
+        return raw_title.strip()
+    match = _HEADLINE.match(content_text.strip())
+    return match.group(1).strip() if match else None
 
 
 class _TextExtractor(HTMLParser):
@@ -104,6 +119,7 @@ def parse_feed(payload: dict[str, Any], fetched_at: datetime) -> list[NewsArticl
         content = raw.get("rich_text") or ""
         if not isinstance(content, str):
             raise SourceSchemaError(f"non-text rich_text for {source_id}")
+        text = visible_text(content)
         ext = _as_dict(raw.get("ext"))
         tags = raw.get("tag") or []
         if not isinstance(tags, list):
@@ -121,9 +137,9 @@ def parse_feed(payload: dict[str, Any], fetched_at: datetime) -> list[NewsArticl
             uid=f"sina_7x24:{source_id}",
             source="sina_7x24",
             source_id=source_id,
-            title=raw.get("title") or None,
+            title=derive_title(raw.get("title"), text),
             content_raw=content,
-            content_text=visible_text(content),
+            content_text=text,
             published_at=_parse_time(raw.get("create_time")),
             updated_at=_parse_time(raw.get("update_time")),
             fetched_at=fetched_at,

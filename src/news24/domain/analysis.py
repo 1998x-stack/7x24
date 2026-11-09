@@ -31,5 +31,5 @@ class AnalysisSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    prompt_version: str = "news24-evidence-v1"
+    prompt_version: str = "news24-evidence-v2"
     schema_version: str = "1"

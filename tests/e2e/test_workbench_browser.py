@@ -11,8 +11,9 @@ from datetime import UTC, datetime
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Page, sync_playwright
 
+from news24.application.evaluation.quality import evaluate_evidence
 from news24.core.models import NewsArticle
 from news24.ingestion.models import FetchBatch
 from news24.intelligence.models import AnalysisCandidate, AnalysisSpec, ModelReply
@@ -23,6 +24,32 @@ from news24.web.server import make_handler
 TOKEN = "v1-local-test-token-with-good-length"
 QUOTE = "本公司宣布在上海建设新的数据研发中心"
 NOW = datetime(2026, 11, 3, tzinfo=UTC)
+
+
+def assert_readable_text(page: Page) -> None:
+    ratios = page.locator("#subtitle, .meta, footer span, .pill, th").evaluate_all("""
+        elements => elements.map(element => {
+            const rgb = value => value.match(/[\\d.]+/g).map(Number);
+            const luminance = channels => channels.slice(0, 3).map(value => {
+                const channel = value / 255;
+                return channel <= 0.04045 ? channel / 12.92
+                    : ((channel + 0.055) / 1.055) ** 2.4;
+            }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+            let background = [255, 255, 255];
+            for (let node = element; node; node = node.parentElement) {
+                const color = rgb(getComputedStyle(node).backgroundColor);
+                if (color.length === 3 || color[3] === 1) {
+                    background = color;
+                    break;
+                }
+            }
+            const foreground = luminance(rgb(getComputedStyle(element).color));
+            const backdrop = luminance(background);
+            return (Math.max(foreground, backdrop) + 0.05)
+                / (Math.min(foreground, backdrop) + 0.05);
+        })
+    """)
+    assert ratios and min(ratios) >= 4.5, f"Text contrast below 4.5:1: {ratios}"
 
 
 class FixtureProvider:
@@ -62,6 +89,10 @@ def setup(db: Path) -> None:
 def test_browser_news_evidence_review_and_mobile(tmp_path: Path) -> None:
     db=tmp_path/"browser.sqlite3"
     setup(db)
+    dataset = Path(__file__).parents[1] / "fixtures/intelligence/evidence_gold.json"
+    with SQLiteNewsStore(db) as store:
+        evaluate_evidence(store, dataset)
+    dataset_digest = hashlib.sha256(dataset.read_bytes()).hexdigest()
     server=ThreadingHTTPServer(
         ("127.0.0.1",0),make_handler(db,review_token=TOKEN)
     )
@@ -82,6 +113,7 @@ def test_browser_news_evidence_review_and_mobile(tmp_path: Path) -> None:
             page.get_by_role("button",name="查看引文与审核").first.click()
             page.locator("mark").first.wait_for()
             assert page.locator("mark").first.inner_text()==QUOTE
+            assert_readable_text(page)
 
             page.locator("#review-token").fill(TOKEN)
             page.locator('textarea[aria-label="审核原因"]').first.fill(
@@ -100,11 +132,22 @@ def test_browser_news_evidence_review_and_mobile(tmp_path: Path) -> None:
             page.locator('[data-view="jobs"]').click()
             page.get_by_role("heading",name="任务监控").wait_for()
             page.get_by_text("最近任务").wait_for()
+            assert_readable_text(page)
 
             page.set_viewport_size({"width":390,"height":844})
             page.locator('[data-view="news"]').click()
             page.get_by_text("来源记录").wait_for()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
+            for width in (320, 390, 1440):
+                page.set_viewport_size({"width": width, "height": 844})
+                page.locator('[data-view="quality"]').click()
+                digest = page.get_by_text(dataset_digest, exact=False)
+                digest.wait_for()
+                assert dataset_digest in digest.inner_text()
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                ), f"Quality evaluation overflows at {width}px"
+                assert_readable_text(page)
             assert errors == []
             browser.close()
     finally:

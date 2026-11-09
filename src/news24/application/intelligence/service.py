@@ -22,6 +22,29 @@ def _fingerprint(parts: list[str]) -> str:
     ).hexdigest()
 
 
+def _identity_parts(spec: AnalysisSpec) -> list[str]:
+    """The analysis identity shared by the cached record and the enqueue key.
+
+    Order is part of the hash, so it must not change without a migration: the
+    existing `analysis_results.analysis_key` values were built from this exact
+    sequence.
+    """
+    return [
+        spec.provider, spec.model, spec.prompt_version, _PROMPT_SHA, spec.schema_version
+    ]
+
+
+def analysis_job_key(uid: str, revision_hash: str, spec: AnalysisSpec) -> str:
+    """Dedup key for an `analyze` job.
+
+    It mirrors the durable analysis identity, so a prompt, schema or transport
+    change enqueues a new job instead of being silently swallowed by the queue:
+    terminal jobs are never retried and a coarse key made a prompt upgrade
+    impossible to apply to an already-analysed revision.
+    """
+    return "analyze:" + _fingerprint([uid, revision_hash, *_identity_parts(spec)])
+
+
 def _evidence_status(text: str, quote: str) -> tuple[str, int | None, int | None]:
     first = text.find(quote)
     if first < 0:
@@ -49,10 +72,7 @@ async def analyze_article(
     article = NewsArticle.model_validate_json(source["article_json"])
     revision = str(source["revision_hash"])
     input_hash = _fingerprint([article.title or "", article.content_text])
-    key = _fingerprint([
-        uid, revision, input_hash, spec.provider, spec.model,
-        spec.prompt_version, _PROMPT_SHA, spec.schema_version,
-    ])
+    key = _fingerprint([uid, revision, input_hash, *_identity_parts(spec)])
     cached = store.conn.execute(
         "SELECT status FROM analysis_results WHERE analysis_key=?", (key,)
     ).fetchone()

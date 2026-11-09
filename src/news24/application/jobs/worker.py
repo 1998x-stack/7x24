@@ -16,10 +16,13 @@ from news24.application.jobs.scheduler import ScheduleStore
 from news24.application.observability.health import probe_sina
 from news24.application.reporting.service import generate_daily_report
 from news24.domain.analysis import AnalysisSpec
+from news24.infrastructure.llm.openai_chat import PROVIDER_NAME as CHAT_PROVIDER
+from news24.infrastructure.llm.openai_chat import OpenAIChatProvider
 from news24.infrastructure.llm.openai_responses import OpenAIResponsesProvider
 from news24.infrastructure.sina.async_client import SinaFeedClient
 from news24.infrastructure.sqlite.database import SQLiteNewsStore
 from news24.infrastructure.sqlite.job_store import JobStore
+from news24.infrastructure.sqlite.maintenance import prune_storage
 
 JobHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -59,10 +62,24 @@ class JobWorker:
             requested_model = str(payload.get("model") or os.getenv("NEWS24_ANALYSIS_MODEL") or "")
             if not requested_model:
                 raise ValueError("model is required for analyze; no implicit legacy default")
-            spec = AnalysisSpec(
-                provider=str(payload.get("provider", "openai")), model=requested_model
+            requested_provider = str(
+                payload.get("provider")
+                or os.getenv("NEWS24_ANALYSIS_PROVIDER")
+                or "openai"
             )
-            provider = self.analysis_provider or OpenAIResponsesProvider()
+            spec = AnalysisSpec(provider=requested_provider, model=requested_model)
+            provider = self.analysis_provider
+            if provider is None:
+                # Explicit transport selection only: a gateway without /v1/responses
+                # must be named, never guessed from a failing request.
+                if requested_provider == CHAT_PROVIDER:
+                    provider = OpenAIChatProvider()
+                elif requested_provider == "openai":
+                    provider = OpenAIResponsesProvider()
+                else:
+                    raise ValueError(
+                        f"unsupported analysis provider: {requested_provider}"
+                    )
             outcome = await analyze_article(
                 self.store, str(payload["uid"]), spec, provider, now=self.clock()
             )
@@ -84,12 +101,21 @@ class JobWorker:
                         self.store, source, now=self.clock(),
                         max_age_seconds=int(payload.get("max_age_seconds", 14400)),
                     )
-                return await run_ingestion(
+                outcome = await run_ingestion(
                     self.store, source,
                     category=str(payload.get("category", "all")),
                     max_pages=int(payload.get("max_pages", 10)),
                     page_size=int(payload.get("page_size", 50)),
                 )
+                # Raw snapshots are replay material, not an archive: the durable
+                # job that grows them also keeps their retention bounded.
+                outcome["retention"] = prune_storage(
+                    self.store,
+                    snapshot_days=int(payload.get("snapshot_days", 7)),
+                    run_days=int(payload.get("run_days", 30)),
+                    now=self.clock(),
+                )
+                return outcome
         raise ValueError(f"unsupported job kind: {kind}")
 
     async def run_once(self, *, lease_seconds: int = 180) -> dict[str, Any]:
